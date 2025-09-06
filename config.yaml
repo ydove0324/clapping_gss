@@ -1,0 +1,53 @@
+seed: 801
+use_wandb: true
+
+compression_config:
+  layer1:
+    forward: topk
+    forward-EF: true
+    forward-EF-method: EF21
+    forward-params:
+      topk: 0.01
+    backward: topk
+    backward-EF: true
+    backward-EF-method: EF21
+    backward-params:
+      topk: 0.1
+  layer2:
+    forward: topk
+    forward-EF: true
+    forward-EF-method: EF21
+    forward-params:
+      topk: 0.01
+    backward: topk
+    backward-EF: true
+    backward-EF-method: EF21
+    backward-params:
+      topk: 0.1
+  layer3:
+    forward: topk
+    forward-EF: true
+    forward-EF-method: EF21
+    forward-params:
+      topk: 0.01
+    backward: topk
+    backward-EF: true
+    backward-EF-method: EF21
+    backward-params:
+      topk: 0.1
+
+training:
+  learning_rate: 0.01
+  architecture: resnet-18
+  dataset: CIFAR10
+  epochs: 100
+  AC-SGD: false
+  batch_size: 128
+  lazy_sampling: true
+  lazy_sampling_params:
+    schedule: constant
+    p_t: 1
+
+wandb:
+  project: resnet-cifar-compression
+  name: fw-top1-ef21-bw-top10-ef21-lazy
