@@ -70,10 +70,6 @@ def parse_args(args):
     parser.add_argument("--save_dir", default="checkpoints", type=str)
     parser.add_argument("--save_freq", default=2000, type=int)
     parser.add_argument("--continue_from", type=str, default=None)
-    parser.add_argument("--use_gss", action="store_true")
-    parser.add_argument("--gss_threshold", default=3, type=float)
-    parser.add_argument("--gss_step", default=3, type=int)
-    parser.add_argument("--gss_alpha", default=0.95, type=float)
     
     # wandb
     parser.add_argument("--wandb_run_name", default='clapping')
@@ -111,12 +107,6 @@ def apply_compression_hooks(model, compression_config, device):
             model.compression_handles = []
         model.compression_handles.append(handle)
         log(f'Applied compression hook to layer: {name}')
-
-def remove_compression_hooks(model):
-    for handle in model.compression_handles:
-        handle.remove()
-    model.compression_handles = []
-    print('Removed all compression hooks')
 
 class cosine_lazy_sampling_schedule():
     def __init__(self, num_training_steps, p_t, eta_min=0):
@@ -191,17 +181,7 @@ def load_checkpoint(model, optimizer, schedule, args, device):
         logger.warning(f"Did not find training state in {args.continue_from}, global step will start from zero")
     log("*" * 40)
     return update_step
-
-def calc_gss(gss,grad_norm,args):
-    if gss is None or gss == 0:
-        gss = grad_norm
-    else:
-        gss = args.gss_alpha * gss + (1 - args.gss_alpha) * grad_norm
-    return gss
-
-def valid_grad_norm(gss,grad_norm,args):
-    return grad_norm <= args.gss_threshold * gss
-
+    
 
 def main(args):
     rank = int(os.environ.get("RANK", 0))
@@ -382,10 +362,6 @@ def main(args):
     if args.lazy_sampling == False:
         args.p_t = lambda x: 1.0
 
-    gss = None
-    gss_step = 0    # 如果 grad_norm 连续 args.gss_step 都小于 args.gss_threshold * gss，则认为梯度稳定，重新压缩
-    gss_is_valid = True
-
 
     for epoch in range(2):
         log(f"Start Epoch: {epoch}")
@@ -480,23 +456,7 @@ def main(args):
             if args.scale:
                 scaler.unscale_(optimizer)
 
-            # calculate gradient norm without clipping
-            if args.use_gss:
-                grad_norm = torch.nn.utils.clip_grad_norm_(trainable_param, float('inf'))
-                gss = calc_gss(gss,grad_norm,args)
-                if valid_grad_norm(gss,grad_norm,args):
-                    if gss_is_valid is False:
-                        gss_step += 1
-                        if gss_step >= args.gss_step:
-                            gss_is_valid = True
-                            gss_step = 0
-                            apply_compression_hooks(model, compression_config, device)
-                else:
-                    gss_step = 0
-                    remove_compression_hooks(model)
-                    gss_is_valid = False
-            
-            # apply gradient clipping if specified
+            # add grad cliping
             if args.grad_clip != 0.0:
                 torch.nn.utils.clip_grad_norm_(trainable_param, args.grad_clip)
             
