@@ -70,6 +70,7 @@ def parse_args(args):
     parser.add_argument("--save_dir", default="checkpoints", type=str)
     parser.add_argument("--save_freq", default=2000, type=int)
     parser.add_argument("--continue_from", type=str, default=None)
+    parser.add_argument("--use_gss", action="store_true")
     parser.add_argument("--gss_threshold", default=3, type=float)
     parser.add_argument("--gss_step", default=3, type=int)
     parser.add_argument("--gss_alpha", default=0.95, type=float)
@@ -479,9 +480,9 @@ def main(args):
             if args.scale:
                 scaler.unscale_(optimizer)
 
-            # add grad cliping
-            if args.grad_clip != 0.0:
-                grad_norm = torch.nn.utils.clip_grad_norm_(trainable_param, args.grad_clip)
+            # calculate gradient norm without clipping
+            if args.use_gss:
+                grad_norm = torch.nn.utils.clip_grad_norm_(trainable_param, float('inf'))
                 gss = calc_gss(gss,grad_norm,args)
                 if valid_grad_norm(gss,grad_norm,args):
                     if gss_is_valid is False:
@@ -494,6 +495,10 @@ def main(args):
                     gss_step = 0
                     remove_compression_hooks(model)
                     gss_is_valid = False
+            
+            # apply gradient clipping if specified
+            if args.grad_clip != 0.0:
+                torch.nn.utils.clip_grad_norm_(trainable_param, args.grad_clip)
             
             if args.scale:
                 scaler.step(optimizer)
