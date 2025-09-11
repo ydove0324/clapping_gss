@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 from .compress_methods import compress_topk, compress_topk_sync, quantize_custom, quantize_dequantize_ACSGD,natural_quantize, natural_compress
-from monitor_logger import monitor
+#from monitor_logger import monitor
 import torch.distributed as dist
 
 class Compressor(nn.Module):
@@ -39,7 +39,7 @@ class Compressor(nn.Module):
         self.backward_EF_method = backward_EF_method
         
         # Get the device where this module is running
-        self.device = next(self.parameters()).device if list(self.parameters()) else torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        self.device = next(self.parameters()).device if list(self.parameters()) else torch.device(f'cuda:{dist.get_rank()}' if torch.cuda.is_available() else 'cpu')
         # print("self.device", self.device)
         
         # Initialize buffers with proper tensor instead of None
@@ -185,7 +185,7 @@ def EF21Compressor(compressor_forward, fwd_error_buffer, forward_EF, compressor_
                     diff = x[x_slice] - A0[x_slice]  
                     # monitor.log_metric(f"train/forward_diff_norm", torch.norm(diff).item())
                     c_x = compressor_forward(diff,ctx)  # compress P1 - A0
-                    monitor.debug(f"train/c_x_norm", torch.norm(c_x).item())
+                    # monitor.debug(f"train/c_x_norm", torch.norm(c_x).item())
                     result = torch.zeros_like(x)
                     result[x_slice] = A0[x_slice] + c_x  
                     # monitor.log_metric(f"train/forward_result_x_diff_norm", torch.norm(result - x).item())
@@ -194,7 +194,7 @@ def EF21Compressor(compressor_forward, fwd_error_buffer, forward_EF, compressor_
                     # monitor.info(f"rank {dist.get_rank()} train/result_x_diff_norm: {torch.norm(result - x).item()}")
                         
                     fwd_error_buffer[x_slice] = result[x_slice]
-                    monitor.debug(f"result norm: {torch.norm(result)}, device: {result.device}")
+                    # monitor.debug(f"result norm: {torch.norm(result)}, device: {result.device}")
                     return result
                 else:
                     c_x = x
@@ -220,14 +220,14 @@ def EF21Compressor(compressor_forward, fwd_error_buffer, forward_EF, compressor_
                     # monitor.debug(f"backward diff norm: {torch.norm(diff)}, device: {diff.device}")
                     # monitor.log_metric(f"train/backward_diff_norm", torch.norm(diff).item())
                     c_x = compressor_backward(diff,ctx)  # compress diff of activations                        
-                    monitor.debug(f"backward c_x norm: {torch.norm(c_x)}, device: {c_x.device}")
+                    # monitor.debug(f"backward c_x norm: {torch.norm(c_x)}, device: {c_x.device}")
                     result = torch.zeros_like(x)
                     result[x_slice] = A0[x_slice] + c_x 
                     # monitor.log_metric(f"train/backward_result_x_diff_norm", torch.norm(result - x).item())
                     # monitor.log_metric(f"train/backward_result_x_diff_ratio", torch.norm(result - x).item() / torch.norm(x).item())
                         
                     bckwd_error_buffer[x_slice] = result[x_slice]
-                    monitor.debug(f"backward result norm: {torch.norm(result)}, device: {result.device}")
+                    # monitor.debug(f"backward result norm: {torch.norm(result)}, device: {result.device}")
                     return result, None, None
                 else:
                     c_x = x

@@ -34,8 +34,8 @@ def parse_args(args):
     parser.add_argument("--batch_size", default=16, type=int, help="batch size per round")
     parser.add_argument("--total_batch_size", default=32, type=int, help="batch size per step")
     parser.add_argument("--max_length", type=int, default=1024)
-    parser.add_argument("--num_training_steps", type=int, default=10000)
-    parser.add_argument("--grad_clip", type=float, default=0.0)
+    parser.add_argument("--num_training_steps", type=int, default=1000000)
+    parser.add_argument("--grad_clip", type=float, default=1.0)
     parser.add_argument("--warmup", type=int, default=1000)
     parser.add_argument("--use_wandb", default=False, action="store_true")
     parser.add_argument("--use_tqdm", default=False, action="store_true")
@@ -70,10 +70,6 @@ def parse_args(args):
     parser.add_argument("--save_dir", default="checkpoints", type=str)
     parser.add_argument("--save_freq", default=2000, type=int)
     parser.add_argument("--continue_from", type=str, default=None)
-    parser.add_argument("--use_gss", action="store_true")
-    parser.add_argument("--gss_threshold", default=3, type=float)
-    parser.add_argument("--gss_step", default=3, type=int)
-    parser.add_argument("--gss_alpha", default=0.95, type=float)
     
     # wandb
     parser.add_argument("--wandb_run_name", default='clapping')
@@ -104,19 +100,13 @@ def apply_compression_hooks(model, compression_config, device):
         if target_layer is None:
             continue  # Layer not found in this stage
         # Create and register the compression hook
-        compression_hook = create_compression_hook(layer_idx, layer_config, device)
+        compression_hook = create_compression_hook(layer_idx, layer_config)
         handle = target_layer.register_forward_hook(compression_hook)
         # Store the handle for potential removal later
         if not hasattr(model, 'compression_handles'):
             model.compression_handles = []
         model.compression_handles.append(handle)
         log(f'Applied compression hook to layer: {name}')
-
-def remove_compression_hooks(model):
-    for handle in model.compression_handles:
-        handle.remove()
-    model.compression_handles = []
-    print('Removed all compression hooks')
 
 class cosine_lazy_sampling_schedule():
     def __init__(self, num_training_steps, p_t, eta_min=0):
@@ -191,17 +181,7 @@ def load_checkpoint(model, optimizer, schedule, args, device):
         logger.warning(f"Did not find training state in {args.continue_from}, global step will start from zero")
     log("*" * 40)
     return update_step
-
-def calc_gss(gss,grad_norm,args):
-    if gss is None or gss == 0:
-        gss = grad_norm
-    else:
-        gss = args.gss_alpha * gss + (1 - args.gss_alpha) * grad_norm
-    return gss
-
-def valid_grad_norm(gss,grad_norm,args):
-    return grad_norm <= args.gss_threshold * gss
-
+    
 
 def main(args):
     rank = int(os.environ.get("RANK", 0))
@@ -249,7 +229,7 @@ def main(args):
                                                 num_warmup_steps=args.warmup,
                                                 num_training_steps=args.num_training_steps + 1)
     elif args.optimizer == 'adam':
-        optimizer = torch.optim.Adam(trainable_param,
+        optimizer = torch.optim.AdamW(trainable_param,
                                      lr=args.lr,
                                      )
 
@@ -268,8 +248,8 @@ def main(args):
         dist.broadcast(param, src=0)
 
     # dataset
-    ds = datasets.load_dataset("/data/datasets/c4/en", split="train", streaming=True)
-    val_ds = datasets.load_dataset("/data/datasets/c4/en", split="validation", streaming=True)
+    ds = datasets.load_dataset("/data/datasets/c4_en", split="train", streaming=True)
+    val_ds = datasets.load_dataset("/data/datasets/c4_en", split="validation", streaming=True)
     #if args.continue_from:
         ## set dataset to start from the checkpoint
         #ds = datasets.Dataset.from_list(list(itertools.islice(ds, update_step * args.total_batch_size, None)))
@@ -323,8 +303,7 @@ def main(args):
     token_seen = 0
     token_seen_before = 0
     pad_idx = tokenizer.pad_token_id
-
-    if args.use_compression:
+    if not args.use_compression:
         config = load_config(args.comp_path)
         compression_config = config['compression_config']
         # overlap the compression config using args.
@@ -364,7 +343,7 @@ def main(args):
                     compression_config[layer]['backward-params'] = {'k': param[0],
                                                                    'topk': param[1],}
                                                                    
-
+        print(compression_config)
         apply_compression_hooks(model, compression_config, device)
 
 
@@ -382,12 +361,8 @@ def main(args):
     if args.lazy_sampling == False:
         args.p_t = lambda x: 1.0
 
-    gss = None
-    gss_step = 0    # 如果 grad_norm 连续 args.gss_step 都小于 args.gss_threshold * gss，则认为梯度稳定，重新压缩
-    gss_is_valid = True
 
-
-    for epoch in range(2):
+    for epoch in range(4):
         log(f"Start Epoch: {epoch}")
         if args.lazy_sampling:
             # 得到随机生成器
@@ -480,23 +455,7 @@ def main(args):
             if args.scale:
                 scaler.unscale_(optimizer)
 
-            # calculate gradient norm without clipping
-            if args.use_gss:
-                grad_norm = torch.nn.utils.clip_grad_norm_(trainable_param, float('inf'))
-                gss = calc_gss(gss,grad_norm,args)
-                if valid_grad_norm(gss,grad_norm,args):
-                    if gss_is_valid is False:
-                        gss_step += 1
-                        if gss_step >= args.gss_step:
-                            gss_is_valid = True
-                            gss_step = 0
-                            apply_compression_hooks(model, compression_config, device)
-                else:
-                    gss_step = 0
-                    remove_compression_hooks(model)
-                    gss_is_valid = False
-            
-            # apply gradient clipping if specified
+            # add grad cliping
             if args.grad_clip != 0.0:
                 torch.nn.utils.clip_grad_norm_(trainable_param, args.grad_clip)
             
@@ -543,13 +502,13 @@ def main(args):
                 log(f"ETA: {hours:02d}:{minutes:02d}:{seconds:02d}")
                 
 
-            if update_step % args.eval_freq == 0 or update_step == 1:
+            if update_step % args.eval_freq == 0:
                 log(f"start eval in step {update_step}")
                 model.eval()
                 loss_sum = 0
                 eval_length = 0
                 with torch.no_grad():
-                    for _, batch in enumerate(val_dataloader):
+                    for _, batch in tqdm(enumerate(val_dataloader), desc="Evaluating", disable=(rank != 0)):
                         eval_length += 1
                         batch = {k:v.to(device) for k, v in batch.items()}
                         if args.scale:
