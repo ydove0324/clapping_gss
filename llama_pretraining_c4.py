@@ -34,8 +34,8 @@ def parse_args(args):
     parser.add_argument("--batch_size", default=16, type=int, help="batch size per round")
     parser.add_argument("--total_batch_size", default=32, type=int, help="batch size per step")
     parser.add_argument("--max_length", type=int, default=1024)
-    parser.add_argument("--num_training_steps", type=int, default=10000)
-    parser.add_argument("--grad_clip", type=float, default=0.0)
+    parser.add_argument("--num_training_steps", type=int, default=1000000)
+    parser.add_argument("--grad_clip", type=float, default=1.0)
     parser.add_argument("--warmup", type=int, default=1000)
     parser.add_argument("--use_wandb", default=False, action="store_true")
     parser.add_argument("--use_tqdm", default=False, action="store_true")
@@ -100,7 +100,7 @@ def apply_compression_hooks(model, compression_config, device):
         if target_layer is None:
             continue  # Layer not found in this stage
         # Create and register the compression hook
-        compression_hook = create_compression_hook(layer_idx, layer_config, device)
+        compression_hook = create_compression_hook(layer_idx, layer_config)
         handle = target_layer.register_forward_hook(compression_hook)
         # Store the handle for potential removal later
         if not hasattr(model, 'compression_handles'):
@@ -229,7 +229,7 @@ def main(args):
                                                 num_warmup_steps=args.warmup,
                                                 num_training_steps=args.num_training_steps + 1)
     elif args.optimizer == 'adam':
-        optimizer = torch.optim.Adam(trainable_param,
+        optimizer = torch.optim.AdamW(trainable_param,
                                      lr=args.lr,
                                      )
 
@@ -248,8 +248,8 @@ def main(args):
         dist.broadcast(param, src=0)
 
     # dataset
-    ds = datasets.load_dataset("/data/datasets/c4/en", split="train", streaming=True)
-    val_ds = datasets.load_dataset("/data/datasets/c4/en", split="validation", streaming=True)
+    ds = datasets.load_dataset("/data/datasets/c4_en", split="train", streaming=True)
+    val_ds = datasets.load_dataset("/data/datasets/c4_en", split="validation", streaming=True)
     #if args.continue_from:
         ## set dataset to start from the checkpoint
         #ds = datasets.Dataset.from_list(list(itertools.islice(ds, update_step * args.total_batch_size, None)))
@@ -303,8 +303,7 @@ def main(args):
     token_seen = 0
     token_seen_before = 0
     pad_idx = tokenizer.pad_token_id
-
-    if args.use_compression:
+    if not args.use_compression:
         config = load_config(args.comp_path)
         compression_config = config['compression_config']
         # overlap the compression config using args.
@@ -344,7 +343,7 @@ def main(args):
                     compression_config[layer]['backward-params'] = {'k': param[0],
                                                                    'topk': param[1],}
                                                                    
-
+        print(compression_config)
         apply_compression_hooks(model, compression_config, device)
 
 
@@ -363,7 +362,7 @@ def main(args):
         args.p_t = lambda x: 1.0
 
 
-    for epoch in range(2):
+    for epoch in range(4):
         log(f"Start Epoch: {epoch}")
         if args.lazy_sampling:
             # 得到随机生成器
@@ -503,13 +502,13 @@ def main(args):
                 log(f"ETA: {hours:02d}:{minutes:02d}:{seconds:02d}")
                 
 
-            if update_step % args.eval_freq == 0 or update_step == 1:
+            if update_step % args.eval_freq == 0:
                 log(f"start eval in step {update_step}")
                 model.eval()
                 loss_sum = 0
                 eval_length = 0
                 with torch.no_grad():
-                    for _, batch in enumerate(val_dataloader):
+                    for _, batch in tqdm(enumerate(val_dataloader), desc="Evaluating", disable=(rank != 0)):
                         eval_length += 1
                         batch = {k:v.to(device) for k, v in batch.items()}
                         if args.scale:
